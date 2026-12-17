@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: schoolops
+      POSTGRES_USER: schoolops
+      POSTGRES_PASSWORD: schoolops_dev
+    ports: ["5432:5432"]
+    volumes: [schoolops_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U schoolops -d schoolops"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  api:
+    build: .
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Default: Host=db;Port=5432;Database=schoolops;Username=schoolops;Password=schoolops_dev
+      Jwt__Key: local-only-change-this-secret-key-before-deploying-2026
+    ports: ["8080:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  schoolops_data:
