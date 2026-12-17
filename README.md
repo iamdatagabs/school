@@ -57,6 +57,11 @@ Credencial local demonstrativa: `admin@schoolops.local` / `SchoolOps@2026`. **Tr
 
 As rotas de negócio exigem `Authorization: Bearer <token>`. O cadastro público cria somente perfil Operator. Cadastro de unidades e ativos exige Admin ou Manager.
 
+## Processos e governança operacional
+- [Mapeamento de processos](docs/process-mapping.md): fluxo ponta a ponta, papéis, estados e indicadores.
+- [Matriz proposta de SLA](docs/sla-and-priorities.md): prioridades, metas e regras que dependem de validação da rede.
+- [Decisões de arquitetura](docs/architecture-decisions.md): justificativas técnicas e limitações conhecidas.
+
 ## Cenário demonstrativo
 O banco é inicializado com unidades e ativos fictícios para facilitar a exploração do fluxo. A referência a redes com 100+ unidades descreve o contexto de negócio pretendido; não representa teste de carga ou benchmark já executado nesta versão.
 
