@@ -1,0 +1,33 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SchoolOps.Api.Contracts;
+using SchoolOps.Api.Data;
+using SchoolOps.Api.Domain;
+using SchoolOps.Api.Services;
+namespace SchoolOps.Api.Controllers;
+[ApiController,Route("api/auth")]
+public sealed class AuthController(SchoolDb db,TokenService tokens):ControllerBase{
+ [HttpPost("login")]public async Task<IActionResult> Login(LoginDto d){var u=await db.Users.SingleOrDefaultAsync(x=>x.Email==d.Email.ToLower());if(u is null||!BCrypt.Net.BCrypt.Verify(d.Password,u.PasswordHash))return Unauthorized(new{message="Credenciais inválidas."});return Ok(new{accessToken=tokens.Create(u),user=new{u.Id,u.FullName,u.Email,u.Role,u.UnitId}});}
+ [HttpPost("register")]public async Task<IActionResult> Register(RegisterDto d){if(d.Password.Length<8)return BadRequest("A senha deve ter ao menos 8 caracteres.");var email=d.Email.Trim().ToLower();if(await db.Users.AnyAsync(x=>x.Email==email))return Conflict("E-mail já cadastrado.");if(d.UnitId.HasValue&&!await db.Units.AnyAsync(x=>x.Id==d.UnitId))return BadRequest("Unidade não encontrada.");var u=new User{FullName=d.FullName,Email=email,PasswordHash=BCrypt.Net.BCrypt.HashPassword(d.Password),UnitId=d.UnitId,Role="Operator"};db.Users.Add(u);await db.SaveChangesAsync();return Ok(new{accessToken=tokens.Create(u),user=new{u.Id,u.FullName,u.Email,u.Role}});}
+}
+[ApiController,Route("api/units"),Authorize]
+public sealed class UnitsController(SchoolDb db):ControllerBase{
+ [HttpGet]public async Task<IActionResult> List([FromQuery]string? search){var q=db.Units.AsNoTracking();if(!string.IsNullOrWhiteSpace(search))q=q.Where(x=>x.Name.Contains(search)||x.Code.Contains(search)||x.City.Contains(search));return Ok(await q.OrderBy(x=>x.Name).Select(x=>new{x.Id,x.Name,x.Code,x.City,x.State,x.IsActive,Assets=x.Assets.Count,OpenOrders=x.WorkOrders.Count(w=>w.Status!="Resolved"&&w.Status!="Cancelled")}).ToListAsync());}
+ [HttpPost,Authorize(Roles="Admin,Manager")]public async Task<IActionResult> Create(UnitDto d){var u=new Unit{Name=d.Name.Trim(),Code=d.Code.Trim().ToUpper(),City=d.City.Trim(),State=d.State.Trim().ToUpper()};db.Units.Add(u);await db.SaveChangesAsync();return Created($"/api/units/{u.Id}",u);}
+ [HttpPatch("{id:guid}/status"),Authorize(Roles="Admin,Manager")]public async Task<IActionResult> Status(Guid id,[FromQuery]bool active){var u=await db.Units.FindAsync(id);if(u is null)return NotFound();u.IsActive=active;await db.SaveChangesAsync();return NoContent();}
+}
+[ApiController,Route("api/assets"),Authorize]
+public sealed class AssetsController(SchoolDb db):ControllerBase{
+ [HttpGet]public async Task<IActionResult> List([FromQuery]Guid? unitId,[FromQuery]string? condition){var q=db.Assets.AsNoTracking().Include(x=>x.Unit).AsQueryable();if(unitId.HasValue)q=q.Where(x=>x.UnitId==unitId);if(condition!=null)q=q.Where(x=>x.Condition==condition);return Ok(await q.Select(x=>new{x.Id,x.Name,x.Category,x.InventoryCode,x.Location,x.Condition,Unit=x.Unit!.Name,x.UnitId}).ToListAsync());}
+ [HttpPost,Authorize(Roles="Admin,Manager")]public async Task<IActionResult> Create(AssetDto d){if(!await db.Units.AnyAsync(x=>x.Id==d.UnitId&&x.IsActive))return BadRequest("Unidade inválida ou inativa.");var a=new Asset{UnitId=d.UnitId,Name=d.Name,Category=d.Category,InventoryCode=d.InventoryCode,Location=d.Location};db.Assets.Add(a);await db.SaveChangesAsync();return Created("/api/assets",a);}
+ [HttpPatch("{id:guid}/condition"),Authorize(Roles="Admin,Manager")]public async Task<IActionResult> Condition(Guid id,[FromQuery]string condition){if(!new[]{"Good","Attention","Maintenance","Unusable"}.Contains(condition))return BadRequest("Condição inválida.");var a=await db.Assets.FindAsync(id);if(a is null)return NotFound();a.Condition=condition;if(condition=="Good")a.LastInspectionDate=DateOnly.FromDateTime(DateTime.UtcNow);await db.SaveChangesAsync();return NoContent();}
+}
+[ApiController,Route("api/work-orders"),Authorize]
+public sealed class WorkOrdersController(SchoolDb db):ControllerBase{
+ [HttpGet]public async Task<IActionResult> List([FromQuery]Guid? unitId,[FromQuery]string? status,[FromQuery]string? priority){var q=db.WorkOrders.AsNoTracking().Include(x=>x.Unit).AsQueryable();if(unitId.HasValue)q=q.Where(x=>x.UnitId==unitId);if(status!=null)q=q.Where(x=>x.Status==status);if(priority!=null)q=q.Where(x=>x.Priority==priority);return Ok(await q.OrderByDescending(x=>x.CreatedAtUtc).Select(x=>new{x.Id,x.Title,x.Description,x.Category,x.Priority,x.Status,x.CreatedAtUtc,x.DueAtUtc,Unit=x.Unit!.Name,x.UnitId,x.AssetId,x.AssignedToId}).ToListAsync());}
+ [HttpPost]public async Task<IActionResult> Create(WorkOrderDto d){if(!await db.Units.AnyAsync(x=>x.Id==d.UnitId&&x.IsActive))return BadRequest("Unidade inválida ou inativa.");if(d.AssetId.HasValue&&!await db.Assets.AnyAsync(x=>x.Id==d.AssetId&&x.UnitId==d.UnitId))return BadRequest("Ativo não pertence à unidade.");var user=Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);var w=new WorkOrder{UnitId=d.UnitId,AssetId=d.AssetId,CreatedById=user,Title=d.Title,Description=d.Description,Category=d.Category,Priority=d.Priority,DueAtUtc=d.DueAtUtc};db.WorkOrders.Add(w);await db.SaveChangesAsync();return Created("/api/work-orders",new{w.Id,w.Title,w.Status,w.Priority});}
+ [HttpPatch("{id:guid}")]public async Task<IActionResult> Update(Guid id,WorkOrderUpdateDto d){if(!new[]{"Open","InProgress","Waiting","Resolved","Cancelled"}.Contains(d.Status)||!new[]{"Low","Normal","High","Critical"}.Contains(d.Priority))return BadRequest("Status ou prioridade inválidos.");var w=await db.WorkOrders.FindAsync(id);if(w is null)return NotFound();w.Status=d.Status;w.Priority=d.Priority;w.AssignedToId=d.AssignedToId;w.UpdatedAtUtc=DateTime.UtcNow;w.ResolvedAtUtc=d.Status=="Resolved"?DateTime.UtcNow:null;await db.SaveChangesAsync();return NoContent();}
+ [HttpGet("/api/overview/dashboard")]public async Task<IActionResult> Dashboard(){var q=db.WorkOrders.Where(x=>x.Status!="Resolved"&&x.Status!="Cancelled");return Ok(new{units=await db.Units.CountAsync(x=>x.IsActive),assets=await db.Assets.CountAsync(),openRequests=await q.CountAsync(),critical=await q.CountAsync(x=>x.Priority=="Critical"),overdue=await q.CountAsync(x=>x.DueAtUtc<DateTime.UtcNow&&x.DueAtUtc!=null),byStatus=await db.WorkOrders.GroupBy(x=>x.Status).Select(g=>new{status=g.Key,count=g.Count()}).ToListAsync(),byUnit=await q.GroupBy(x=>x.Unit!.Name).Select(g=>new{unit=g.Key,open=g.Count()}).OrderByDescending(x=>x.open).Take(10).ToListAsync()});}
+}
